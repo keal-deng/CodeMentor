@@ -1,12 +1,23 @@
 // ============================================================
-// 需求澄清页面
-// 三栏布局：步骤指示器 | 对话流 | 档案摘要
-// 步骤流转：收集需求 → 选方案 → 生成计划
+// 学习页面
+// 支持两种模式：
+// 1. 需求澄清模式：三栏布局，步骤指示器 | 对话流 | 档案摘要
+// 2. 课堂模式：顶部任务栏 + 进度条 + 对话流
 // ============================================================
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle, Circle, Loader2, User, Target, Clock, BookOpen } from 'lucide-react';
+import {
+  CheckCircle,
+  Circle,
+  Loader2,
+  User,
+  Target,
+  Clock,
+  BookOpen,
+  ArrowLeft,
+  BarChart3,
+} from 'lucide-react';
 import { useChatStore } from '@/stores/chatStore';
 import { useUserStore } from '@/stores/userStore';
 import { usePlanStore } from '@/stores/planStore';
@@ -35,10 +46,14 @@ const PROFICIENCY_MAP: Record<string, string> = {
 
 export default function LearnPage() {
   const navigate = useNavigate();
-  const { messages, isStreaming, sendMessage, clearMessages } = useChatStore();
+  const { messages, isStreaming, sendMessage, clearMessages, loadSession } = useChatStore();
   const { activeUser } = useUserStore();
-  const { savePlan } = usePlanStore();
+  const { currentChapter, dailyTasks, savePlan, fetchPlans, activePlan } = usePlanStore();
 
+  // 判断是否为课堂模式（有计划中的当前章节）
+  const isClassroom = !!currentChapter && currentChapter.id !== 'clarify';
+
+  // 需求澄清状态
   const [currentStep, setCurrentStep] = useState<ClarifyStep>('collect');
   const [validationInfo, setValidationInfo] = useState<{
     oldTech: string;
@@ -48,17 +63,46 @@ export default function LearnPage() {
   const [planOptions, setPlanOptions] = useState<PlanOption[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [sessionInitialized, setSessionInitialized] = useState(false);
 
-  /** 初始化会话 */
+  /** 初始化会话——根据模式决定创建何种会话 */
   useEffect(() => {
     const initSession = async () => {
+      if (sessionInitialized) return;
+
       clearMessages();
-      // 创建临时会话用于需求澄清（chapterId/dailyTaskId 使用占位值）
-      const session = await tauriSession.createSession('clarify', 'clarify');
-      useChatStore.getState().loadSession(session);
+      const chapterId = currentChapter?.id || 'clarify';
+      const dailyTaskId = currentChapter?.dailyTasks[0]?.id || 'clarify';
+      const session = await tauriSession.createSession({ chapter_id: chapterId, daily_task_id: dailyTaskId });
+      loadSession(session);
+      setSessionInitialized(true);
     };
     initSession();
-  }, [clearMessages]);
+  }, [currentChapter, clearMessages, loadSession, sessionInitialized]);
+
+  // 课堂模式：加载计划数据以获取最新进度
+  useEffect(() => {
+    if (isClassroom && activeUser && activePlan) {
+      // 从 planStore 重新获取章节数据，以确保进度是最新的
+      fetchPlans(activeUser.id);
+    }
+  }, [isClassroom, activeUser, activePlan, fetchPlans]);
+
+  /** 计算当前章节完成百分比 */
+  const chapterProgress = useMemo(() => {
+    if (!currentChapter || !currentChapter.dailyTasks.length) return 0;
+    const completed = currentChapter.dailyTasks.filter((t) => t.status === 'completed').length;
+    return Math.round((completed / currentChapter.dailyTasks.length) * 100);
+  }, [currentChapter]);
+
+  /** 获取当前任务名（第一个未完成的任务） */
+  const currentTaskName = useMemo(() => {
+    if (!dailyTasks.length) return null;
+    const current =
+      dailyTasks.find((t) => t.status === 'in_progress') ??
+      dailyTasks.find((t) => t.status === 'not_started');
+    return current?.title ?? null;
+  }, [dailyTasks]);
 
   /** 获取当前步骤索引 */
   const stepIndex = STEPS.findIndex((s) => s.key === currentStep);
@@ -67,7 +111,6 @@ export default function LearnPage() {
   const handleSwitchTech = useCallback(() => {
     if (!validationInfo) return;
     setValidationInfo(null);
-    // 用推荐技术名重新发起需求澄清
     sendMessage(`我决定学习 ${validationInfo.newTech}，请帮我制定学习方案`);
     setCurrentStep('select_plan');
   }, [validationInfo, sendMessage]);
@@ -86,13 +129,11 @@ export default function LearnPage() {
       setCurrentStep('generate_plan');
       setIsGenerating(true);
 
-      // 调用 AI 流式生成计划
       const { currentSession } = useChatStore.getState();
       if (!currentSession) return;
 
       const prompt = `用户选择了方案「${option.title}」，请根据此方案生成详细的学习计划，包含章节和每日任务。技术栈：${option.techStack.join(', ')}`;
 
-      // 预创建 assistant 消息占位
       const assistantMessage = {
         id: crypto.randomUUID(),
         role: 'assistant' as const,
@@ -127,7 +168,7 @@ export default function LearnPage() {
       goal: selectedOption.reason,
       planContent: {
         title: selectedOption.title,
-        chapters: [], // 实际应从 AI 输出解析
+        chapters: [],
       },
       isActive: true,
       status: 'active',
@@ -139,7 +180,6 @@ export default function LearnPage() {
   /** 处理搜索校验后的方案展示 */
   useEffect(() => {
     if (currentStep === 'select_plan' && planOptions.length === 0 && !validationInfo) {
-      // 进入选方案阶段但还没有方案数据，请求 AI 生成
       setPlanOptions([
         {
           id: '1',
@@ -157,6 +197,81 @@ export default function LearnPage() {
     }
   }, [currentStep, planOptions.length, validationInfo]);
 
+  // ========================================================================
+  // 课堂模式渲染
+  // ========================================================================
+  if (isClassroom) {
+    // 有活跃章节但还没有初始化会话，显示加载
+    if (!sessionInitialized) {
+      return (
+        <div className="flex h-full items-center justify-center bg-ctp-base">
+          <div className="text-center">
+            <Loader2 size={24} className="mx-auto mb-3 animate-spin text-ctp-blue" />
+            <p className="text-sm text-ctp-subtext0">正在准备学习环境...</p>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex h-full flex-col bg-ctp-base">
+        {/* ====== 顶部任务栏 ====== */}
+        <div className="border-b border-ctp-surface1 bg-ctp-mantle px-4 py-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              {/* 返回计划页 */}
+              <button
+                onClick={() => navigate('/plan')}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-ctp-overlay1 transition-colors hover:bg-ctp-surface0 hover:text-ctp-text"
+              >
+                <ArrowLeft size={18} />
+              </button>
+
+              {/* 章节信息 */}
+              <div>
+                <h2 className="text-sm font-semibold text-ctp-text">
+                  {currentChapter?.title || '课堂学习'}
+                </h2>
+                {currentTaskName && (
+                  <p className="text-xs text-ctp-subtext0">
+                    当前任务：{currentTaskName}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* 进度信息 */}
+            <div className="flex items-center gap-3">
+              <div className="hidden items-center gap-2 sm:flex">
+                <BarChart3 size={14} className="text-ctp-blue" />
+                <span className="text-xs text-ctp-subtext0">章节进度</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="h-2 w-32 overflow-hidden rounded-full bg-ctp-surface0">
+                  <div
+                    className="h-full rounded-full bg-ctp-blue transition-all duration-500"
+                    style={{ width: `${chapterProgress}%` }}
+                  />
+                </div>
+                <span className="text-xs font-medium text-ctp-subtext1">
+                  {chapterProgress}%
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ====== 对话流 ====== */}
+        <div className="flex-1 overflow-hidden">
+          <ChatStream />
+        </div>
+      </div>
+    );
+  }
+
+  // ========================================================================
+  // 需求澄清模式渲染（原有实现）
+  // ========================================================================
   return (
     <div className="flex h-full">
       {/* ====== 左侧：步骤指示器 ====== */}
@@ -167,32 +282,29 @@ export default function LearnPage() {
 
         <div className="flex flex-col gap-4">
           {STEPS.map((step, idx) => {
-            const isCompleted = idx < stepIndex;
-            const isCurrent = idx === stepIndex;
-            const isPending = idx > stepIndex;
+            const isCompletedStep = idx < stepIndex;
+            const isCurrentStep = idx === stepIndex;
+            const isPendingStep = idx > stepIndex;
 
             return (
               <div key={step.key} className="flex items-center gap-3">
-                {/* 步骤图标 */}
-                {isCompleted && (
+                {isCompletedStep && (
                   <CheckCircle size={20} className="shrink-0 text-ctp-green" />
                 )}
-                {isCurrent && (
+                {isCurrentStep && (
                   <div className="relative shrink-0">
                     <Circle size={20} className="text-ctp-blue" />
                     <div className="absolute inset-0 animate-ping rounded-full bg-ctp-blue/30" />
                   </div>
                 )}
-                {isPending && (
+                {isPendingStep && (
                   <Circle size={20} className="shrink-0 text-ctp-surface2" />
                 )}
-
-                {/* 步骤文字 */}
                 <span
                   className={`text-sm ${
-                    isCompleted
+                    isCompletedStep
                       ? 'text-ctp-green'
-                      : isCurrent
+                      : isCurrentStep
                         ? 'font-medium text-ctp-blue'
                         : 'text-ctp-overlay0'
                   }`}
@@ -204,7 +316,6 @@ export default function LearnPage() {
           })}
         </div>
 
-        {/* 生成计划完成后的保存按钮 */}
         {currentStep === 'generate_plan' && !isStreaming && !isGenerating && (
           <button
             onClick={handleSavePlan}
@@ -218,7 +329,6 @@ export default function LearnPage() {
       {/* ====== 中间：对话流 ====== */}
       <div className="flex-1">
         <ChatStream>
-          {/* 搜索校验卡片 */}
           {validationInfo && (
             <SearchValidationCard
               oldTech={validationInfo.oldTech}
@@ -229,7 +339,6 @@ export default function LearnPage() {
             />
           )}
 
-          {/* 方案选择卡片 */}
           {currentStep === 'select_plan' &&
             planOptions.map((option) => (
               <PlanOptionCard
@@ -240,7 +349,6 @@ export default function LearnPage() {
               />
             ))}
 
-          {/* 生成中提示 */}
           {isGenerating && isStreaming && (
             <div className="mb-4 flex items-center gap-2 text-sm text-ctp-overlay1">
               <Loader2 size={14} className="animate-spin" />
@@ -258,13 +366,11 @@ export default function LearnPage() {
 
         {activeUser ? (
           <div className="flex flex-col gap-3">
-            {/* 用户名 */}
             <div className="flex items-center gap-2">
               <User size={14} className="text-ctp-lavender" />
               <span className="text-sm text-ctp-text">{activeUser.name}</span>
             </div>
 
-            {/* 背景 */}
             <div className="flex items-start gap-2">
               <BookOpen size={14} className="mt-0.5 text-ctp-blue" />
               <div>
@@ -273,7 +379,6 @@ export default function LearnPage() {
               </div>
             </div>
 
-            {/* 职业 */}
             <div className="flex items-start gap-2">
               <Target size={14} className="mt-0.5 text-ctp-green" />
               <div>
@@ -282,7 +387,6 @@ export default function LearnPage() {
               </div>
             </div>
 
-            {/* 熟练度 */}
             <div className="flex items-start gap-2">
               <div className="mt-0.5 text-ctp-peach">📊</div>
               <div>
@@ -293,7 +397,6 @@ export default function LearnPage() {
               </div>
             </div>
 
-            {/* 目标水平 */}
             <div className="flex items-start gap-2">
               <Target size={14} className="mt-0.5 text-ctp-mauve" />
               <div>
@@ -302,7 +405,6 @@ export default function LearnPage() {
               </div>
             </div>
 
-            {/* 每周学习时间 */}
             <div className="flex items-start gap-2">
               <Clock size={14} className="mt-0.5 text-ctp-yellow" />
               <div>
@@ -311,7 +413,6 @@ export default function LearnPage() {
               </div>
             </div>
 
-            {/* 兴趣方向 */}
             {activeUser.initialInterest && (
               <div className="flex items-start gap-2">
                 <div className="mt-0.5 text-ctp-pink">💡</div>
