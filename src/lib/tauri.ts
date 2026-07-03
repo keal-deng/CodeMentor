@@ -1,6 +1,7 @@
 // ============================================================
 // Tauri 命令调用封装
 // 提供类型安全的 API，统一管理所有 invoke 调用和事件监听
+// 注意：参数名使用蛇形命名（snake_case）以匹配 Rust 后端
 // ============================================================
 
 import { invoke } from '@tauri-apps/api/core';
@@ -19,7 +20,7 @@ import type {
 } from '@/types';
 
 // -----------------------------------------------------------
-// 通用 invoke 封装，统一错误处理
+// 通用 invoke 封装
 // -----------------------------------------------------------
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -31,23 +32,17 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 // -----------------------------------------------------------
 
 export const tauriUser = {
-  /** 获取所有用户 */
   getUsers: () => call<User[]>('get_users'),
 
-  /** 创建用户 */
-  createUser: (user: Omit<User, 'id' | 'isActive' | 'createdAt' | 'updatedAt'>) =>
-    call<User>('create_user', { user }),
+  createUser: (input: Omit<User, 'id' | 'isActive' | 'createdAt' | 'updatedAt'>) =>
+    call<User>('create_user', { input }),
 
-  /** 更新用户 */
-  updateUser: (user: User) => call<void>('update_user', { user }),
+  updateUser: (input: User) => call<void>('update_user', { input }),
 
-  /** 删除用户 */
-  deleteUser: (userId: string) => call<void>('delete_user', { userId }),
+  deleteUser: (user_id: string) => call<void>('delete_user', { user_id }),
 
-  /** 切换活跃用户 */
-  switchActiveUser: (userId: string) => call<void>('switch_active_user', { userId }),
+  switchActiveUser: (user_id: string) => call<void>('switch_active_user', { user_id }),
 
-  /** 获取当前活跃用户 */
   getActiveUser: () => call<User | null>('get_active_user'),
 };
 
@@ -56,16 +51,16 @@ export const tauriUser = {
 // -----------------------------------------------------------
 
 export const tauriPlan = {
-  /** 获取用户的学习计划列表 */
-  getPlans: (userId: string) => call<LearningPlan[]>('get_plans', { userId }),
+  getPlans: (user_id: string) => call<LearningPlan[]>('get_plans', { user_id }),
 
-  /** 保存/更新学习计划 */
-  savePlan: (plan: Omit<LearningPlan, 'id' | 'createdAt'>) =>
-    call<LearningPlan>('save_plan', { plan }),
+  savePlan: (input: Omit<LearningPlan, 'id' | 'createdAt'>) =>
+    call<LearningPlan>('save_plan', { input }),
 
-  /** 更新任务状态 */
-  updateTaskStatus: (taskId: string, status: DailyTask['status']) =>
-    call<void>('update_task_status', { taskId, status }),
+  updateTaskStatus: (input: { task_id: string; status: DailyTask['status'] }) =>
+    call<void>('update_task_status', { input }),
+
+  checkChapterCompletion: (chapter_id: string) =>
+    call<boolean>('check_chapter_completion', { chapter_id }),
 };
 
 // -----------------------------------------------------------
@@ -73,17 +68,14 @@ export const tauriPlan = {
 // -----------------------------------------------------------
 
 export const tauriSession = {
-  /** 创建新会话 */
-  createSession: (chapterId: string, dailyTaskId: string) =>
-    call<Session>('create_session', { chapterId, dailyTaskId }),
+  createSession: (input: { chapter_id: string; daily_task_id?: string }) =>
+    call<Session>('create_session', { input }),
 
-  /** 获取会话列表 */
-  getSessions: (chapterId?: string) =>
-    call<Session[]>('get_sessions', { chapterId }),
+  getSessions: (chapter_id: string) =>
+    call<Session[]>('get_sessions', { chapter_id }),
 
-  /** 追加消息到会话 */
-  appendMessage: (sessionId: string, message: Omit<ChatMessage, 'id' | 'timestamp'>) =>
-    call<ChatMessage>('append_message', { sessionId, message }),
+  appendMessage: (input: { session_id: string; message: Omit<ChatMessage, 'id' | 'timestamp'> }) =>
+    call<void>('append_message', { input }),
 };
 
 // -----------------------------------------------------------
@@ -91,13 +83,11 @@ export const tauriSession = {
 // -----------------------------------------------------------
 
 export const tauriAI = {
-  /** 流式聊天（通过事件推送 token） */
-  chatStream: (sessionId: string, userMessage: string) =>
-    call<void>('chat_stream', { sessionId, userMessage }),
+  chatStream: (session_id: string, user_message: string, skill_type?: string) =>
+    call<void>('chat_stream', { session_id, user_message, skill_type: skill_type ?? null }),
 
-  /** 带搜索的聊天 */
-  chatWithSearch: (sessionId: string, userMessage: string) =>
-    call<SearchResult[]>('chat_with_search', { sessionId, userMessage }),
+  chatWithSearch: (session_id: string, user_message: string) =>
+    call<SearchResult[]>('chat_with_search', { session_id, user_message }),
 };
 
 // -----------------------------------------------------------
@@ -105,7 +95,6 @@ export const tauriAI = {
 // -----------------------------------------------------------
 
 export const tauriSearch = {
-  /** 网页搜索 */
   searchWeb: (query: string) => call<SearchResult[]>('search_web', { query }),
 };
 
@@ -114,9 +103,8 @@ export const tauriSearch = {
 // -----------------------------------------------------------
 
 export const tauriSandbox = {
-  /** 执行代码 */
-  executeCode: (language: string, sourceCode: string) =>
-    call<ExecutionResult>('execute_code', { language, sourceCode }),
+  executeCode: (language: string, source_code: string) =>
+    call<ExecutionResult>('execute_code', { language, source_code }),
 };
 
 // -----------------------------------------------------------
@@ -124,14 +112,11 @@ export const tauriSandbox = {
 // -----------------------------------------------------------
 
 export const tauriNote = {
-  /** 保存笔记 */
-  saveNote: (note: Omit<Note, 'id' | 'createdAt'>) => call<Note>('save_note', { note }),
+  saveNote: (input: Omit<Note, 'id' | 'createdAt'>) => call<Note>('save_note', { input }),
 
-  /** 获取章节笔记 */
-  getNotes: (chapterId: string) => call<Note[]>('get_notes', { chapterId }),
+  getNotes: (chapter_id: string) => call<Note[]>('get_notes', { chapter_id }),
 
-  /** 导出笔记为 .md 文件 */
-  exportNote: (noteId: string) => call<void>('export_note', { noteId }),
+  exportNote: (note_id: string) => call<string>('export_note', { note_id }),
 };
 
 // -----------------------------------------------------------
@@ -139,13 +124,14 @@ export const tauriNote = {
 // -----------------------------------------------------------
 
 export const tauriReview = {
-  /** 获取待复习概念 */
-  getReviewConcepts: (userId: string) =>
-    call<ConceptReview[]>('get_review_concepts', { userId }),
+  getReviewConcepts: (user_id: string) =>
+    call<ConceptReview[]>('get_review_concepts', { user_id }),
 
-  /** 更新复习状态 */
-  updateReviewStatus: (conceptId: string, masteryLevel: number) =>
-    call<void>('update_review_status', { conceptId, masteryLevel }),
+  saveConceptReview: (concept_name: string, user_id: string, chapter_id: string) =>
+    call<ConceptReview>('save_concept_review', { concept_name, user_id, chapter_id }),
+
+  updateReviewStatus: (input: { id: string; mastery_level?: number; review_interval_days?: number }) =>
+    call<void>('update_review_status', { input }),
 };
 
 // -----------------------------------------------------------
@@ -153,10 +139,8 @@ export const tauriReview = {
 // -----------------------------------------------------------
 
 export const tauriConfig = {
-  /** 获取应用配置 */
   getConfig: () => call<AppConfig>('get_config'),
 
-  /** 保存应用配置 */
   saveConfig: (config: AppConfig) => call<void>('save_config', { config }),
 };
 
