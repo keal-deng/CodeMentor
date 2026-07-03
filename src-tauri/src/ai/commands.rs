@@ -110,43 +110,72 @@ fn build_request_body(
     body
 }
 
-/// AI 流式对话命令
-/// 接收 prompt、可选上下文、skill_type，调用 DeepSeek API 流式返回
+/// AI 流式对话命令（会话版本）
+/// 接收 session_id + user_message + 可选 skill_type，从数据库加载会话历史，调用 DeepSeek API 流式返回
 #[tauri::command]
 pub async fn chat_stream(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
-    prompt: String,
-    context: Option<String>,
-    skill_type: String,
+    session_id: String,
+    user_message: String,
+    skill_type: Option<String>,
 ) -> Result<(), String> {
     let config = get_ai_config(&state)?;
 
+    // 从数据库加载会话消息
+    let conn = migrations::get_connection(&app_handle).map_err(|e| e.to_string())?;
+    let messages_json: String = conn
+        .query_row(
+            "SELECT messages FROM sessions WHERE id = ?1",
+            rusqlite::params![session_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "会话不存在".to_string())?;
+
+    let history: Vec<ChatMessage> =
+        serde_json::from_str(&messages_json).unwrap_or_default();
+
+    // 判断 skill_type：优先使用传入参数，否则从会话的 chapter_id 推断
+    let skill_type = skill_type.unwrap_or_else(|| {
+        let chapter_id: String = conn
+            .query_row(
+                "SELECT chapter_id FROM sessions WHERE id = ?1",
+                rusqlite::params![session_id],
+                |row| row.get(0),
+            )
+            .unwrap_or_default();
+        match chapter_id.as_str() {
+            "clarify" => "needs_analyzer",
+            _ => "teacher",
+        }.to_string()
+    });
+
     // 构建消息列表
-    let system_prompt = get_system_prompt(&skill_type);
+    let system_prompt = get_system_prompt(skill_type);
     let mut messages = vec![ChatMessage {
         role: "system".into(),
         content: system_prompt.into(),
     }];
 
-    // 如果有上下文（历史对话），解析并加入
-    if let Some(ref ctx) = context {
-        if let Ok(history) = serde_json::from_str::<Vec<ChatMessage>>(ctx) {
-            messages.extend(history);
-        }
+    // 将会话历史中的消息转换为 ChatMessage（只取 role + content）
+    for msg in &history {
+        messages.push(ChatMessage {
+            role: msg.role.clone(),
+            content: msg.content.clone(),
+        });
     }
 
     // 添加当前用户消息
     messages.push(ChatMessage {
         role: "user".into(),
-        content: prompt,
+        content: user_message,
     });
 
     // 应用滑动窗口裁剪
     stream::trim_context(&mut messages, 20);
 
     // 构建请求
-    let body = build_request_body(&config, messages, &skill_type);
+    let body = build_request_body(&config, messages, skill_type);
 
     let client = reqwest::Client::new();
     let response = client
@@ -165,7 +194,7 @@ pub async fn chat_stream(
             } else {
                 format!("AI API 请求失败: {}", e)
             };
-            stream::emit_stream_error(&app_handle, msg.clone());
+            stream::emit_stream_error(&app_handle, &session_id, msg.clone());
             msg
         })?;
 
@@ -179,12 +208,12 @@ pub async fn chat_stream(
             500..=599 => "AI 服务暂时不可用，请稍后重试".to_string(),
             _ => format!("AI API 错误 ({}): {}", status, error_body),
         };
-        stream::emit_stream_error(&app_handle, msg.clone());
+        stream::emit_stream_error(&app_handle, &session_id, msg.clone());
         return Err(msg);
     }
 
-    // 处理 SSE 流
-    stream::process_sse_stream(response, &app_handle).await?;
+    // 处理 SSE 流（传入 session_id 以发送作用域事件）
+    stream::process_sse_stream(response, &app_handle, &session_id).await?;
 
     Ok(())
 }
@@ -195,31 +224,23 @@ pub async fn chat_stream(
 pub async fn chat_with_search(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
-    prompt: String,
-    context: Option<String>,
-    skill_type: String,
+    session_id: String,
+    user_message: String,
 ) -> Result<(), String> {
     // 先执行搜索
-    let search_results = crate::search::commands::do_search_web(&state, &prompt).await?;
+    let search_results = crate::search::commands::do_search_web(&state, &user_message).await?;
 
-    // 将搜索结果格式化为上下文
-    let search_context = if search_results.is_empty() {
-        String::new()
-    } else {
+    // 将搜索结果格式化为上下文并追加到用户消息中
+    let enhanced_message = if !search_results.is_empty() {
         let results_text: Vec<String> = search_results
             .iter()
             .map(|r| format!("- {} ({})\n  {}", r.title, r.url, r.snippet))
             .collect();
-        format!("\n\n[搜索结果]\n{}", results_text.join("\n"))
-    };
-
-    // 合并上下文
-    let combined_context = match context {
-        Some(ctx) => format!("{}{}", ctx, search_context),
-        None if search_context.is_empty() => None,
-        None => search_context,
+        format!("{}\n\n[搜索结果]\n{}", user_message, results_text.join("\n"))
+    } else {
+        user_message
     };
 
     // 调用流式对话
-    chat_stream(app_handle, state, prompt, combined_context, skill_type).await
+    chat_stream(app_handle, state, session_id, enhanced_message, None).await
 }

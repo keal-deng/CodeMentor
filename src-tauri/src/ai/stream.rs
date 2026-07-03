@@ -92,14 +92,19 @@ enum SseParseResult {
 }
 
 /// 处理 SSE 流，将 token 通过 Tauri 事件推送到前端
+/// 使用 session_id 作用域的事件名（如 stream-token-{session_id}）
 pub async fn process_sse_stream(
     stream: reqwest::Response,
     app: &AppHandle,
+    session_id: &str,
 ) -> Result<String, String> {
     use futures::StreamExt;
 
     let mut full_text = String::new();
     let mut stream = stream.bytes_stream();
+    let token_event = format!("stream-token-{}", session_id);
+    let end_event = format!("stream-end-{}", session_id);
+    let error_event = format!("stream-error-{}", session_id);
 
     // 缓冲区：处理可能被拆分的 SSE 行
     let mut buffer = String::new();
@@ -118,16 +123,16 @@ pub async fn process_sse_stream(
             match parse_sse_line(&line) {
                 Some(SseParseResult::Token(token)) => {
                     full_text.push_str(&token);
-                    let _ = app.emit("stream-token", StreamTokenPayload { token });
+                    let _ = app.emit(&token_event, StreamTokenPayload { token });
                 }
                 Some(SseParseResult::Finished(token)) => {
                     full_text.push_str(&token);
                     if !token.is_empty() {
-                        let _ = app.emit("stream-token", StreamTokenPayload { token });
+                        let _ = app.emit(&token_event, StreamTokenPayload { token });
                     }
                 }
                 Some(SseParseResult::Done) => {
-                    let _ = app.emit("stream-end", StreamEndPayload {
+                    let _ = app.emit(&end_event, StreamEndPayload {
                         full_text: full_text.clone(),
                     });
                     return Ok(full_text);
@@ -138,16 +143,17 @@ pub async fn process_sse_stream(
     }
 
     // 流意外结束，仍然发送 end 事件
-    let _ = app.emit("stream-end", StreamEndPayload {
+    let _ = app.emit(&end_event, StreamEndPayload {
         full_text: full_text.clone(),
     });
 
     Ok(full_text)
 }
 
-/// 发送流式错误事件
-pub fn emit_stream_error(app: &AppHandle, error: String) {
-    let _ = app.emit("stream-error", StreamErrorPayload { error });
+/// 发送流式错误事件（session 作用域）
+pub fn emit_stream_error(app: &AppHandle, session_id: &str, error: String) {
+    let event = format!("stream-error-{}", session_id);
+    let _ = app.emit(&event, StreamErrorPayload { error });
 }
 
 // ============ 上下文滑动窗口 ============
