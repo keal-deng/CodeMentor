@@ -7,15 +7,15 @@ import StatusBar from "./StatusBar";
 export default function AppLayout() {
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-ctp-base">
-      {/* 主体区域：三栏 */}
-      <div className="flex flex-1 overflow-hidden">
+      {/* 主体区域：三栏，设置最小宽度防止窗口缩小时各列被挤压 */}
+      <div className="flex flex-1 overflow-hidden min-w-0">
         {/* 左侧导航 */}
-        <aside className="w-[200px] flex-shrink-0 border-r border-ctp-surface0">
+        <aside className="w-[200px] shrink-0 border-r border-ctp-surface0">
           <Sidebar />
         </aside>
 
         {/* 中间主内容 */}
-        <main className="flex-1 overflow-auto">
+        <main className="min-w-0 flex-1 overflow-auto">
           <Outlet />
         </main>
 
