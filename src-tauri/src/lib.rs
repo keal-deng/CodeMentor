@@ -41,6 +41,7 @@ pub fn run() {
             db::commands::save_plan,
             db::commands::get_plans,
             db::commands::update_task_status,
+            db::commands::check_chapter_completion,
             // 会话管理
             db::commands::create_session,
             db::commands::get_sessions,
@@ -48,9 +49,10 @@ pub fn run() {
             // 笔记
             db::commands::save_note,
             db::commands::get_notes,
-            db::commands::export_note,
+            export::commands::export_note,
             // 间隔重复
             db::commands::get_review_concepts,
+            db::commands::save_concept_review,
             db::commands::update_review_status,
             // 配置
             db::commands::get_config,
